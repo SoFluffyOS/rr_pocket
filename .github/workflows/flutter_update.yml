@@ -113,6 +113,14 @@ jobs:
         id: check
         run: |
           chmod +x tool/*.sh
+          # The APK only shows the build works, so it's signed with a debug
+          # key, which a fresh runner doesn't have.
+          if [ ! -f ~/.android/debug.keystore ]; then
+            mkdir -p ~/.android
+            keytool -genkeypair -keystore ~/.android/debug.keystore -storepass android \
+              -alias androiddebugkey -keypass android -keyalg RSA -validity 10000 \
+              -dname 'CN=Android Debug,O=Android,C=US' > /dev/null
+          fi
           set +e
           tool/check.sh > "$RUNNER_TEMP/check.log" 2>&1
           check=$?
