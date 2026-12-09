@@ -1,1 +1,1 @@
-Hi folks 👋 RR Pocket now runs Flutter 3.50.1. Run your project with the same version: fvm use 3.50.1. Still no Android SDK, no adb. Hot reload and 29 plugins built in. 🦊
+Hi folks 👋 RR Pocket now runs Flutter 3.50.2. Run your project with the same version: fvm use 3.50.2. Still no Android SDK, no adb. Hot reload and 29 plugins built in. 🦊
