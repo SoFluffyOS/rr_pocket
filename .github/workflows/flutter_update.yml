@@ -13,6 +13,11 @@ on:
   schedule:
     - cron: '0 2 * * *'
   workflow_dispatch:
+    inputs:
+      force:
+        description: 'Open a pull request even if one for this Flutter was closed'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -38,6 +43,8 @@ jobs:
 
       - name: Compare Flutter stable with the last release
         id: versions
+        env:
+          FORCE: ${{ inputs.force || false }}
         run: |
           latest="$(curl -fsSL https://storage.googleapis.com/flutter_infra_release/releases/releases_linux.json \
             | python3 -I -c 'import json, sys; d = json.load(sys.stdin); h = d["current_release"]["stable"]; print(next(r["version"] for r in d["releases"] if r["hash"] == h))')"
@@ -53,7 +60,10 @@ jobs:
           echo "branch=$branch" >> "$GITHUB_OUTPUT"
           # A pull request for this version, open, merged or closed, means
           # it was already handled: merged and releasing, or turned down.
-          if [ "$latest" = "$released" ] || [ -n "$(gh pr list --head "$branch" --state all --json number -q '.[].number')" ]; then
+          # force skips that, but never past an open one.
+          state=all
+          [ "$FORCE" = true ] && state=open
+          if [ "$latest" = "$released" ] || [ -n "$(gh pr list --head "$branch" --state "$state" --json number -q '.[].number')" ]; then
             echo "update=false" >> "$GITHUB_OUTPUT"
           else
             echo "update=true" >> "$GITHUB_OUTPUT"
