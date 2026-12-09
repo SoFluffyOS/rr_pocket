@@ -137,7 +137,9 @@ jobs:
           # pub get on the new SDK moves the packages Flutter pins.
           git add app/pubspec.yaml app/pubspec.lock distribution/whatsnew/whatsnew-en-US
           git commit -q -m "chore: rr pocket $VERSION runs flutter $LATEST"
-          git push -q origin "$BRANCH"
+          # The branch is the workflow's own: a run that failed after pushing
+          # it left one with no pull request.
+          git push -q --force origin "$BRANCH"
 
           gh label create flutter-update --color 02569B \
             --description 'Bumps RR Pocket to a new Flutter; merging releases it' 2>/dev/null || true
