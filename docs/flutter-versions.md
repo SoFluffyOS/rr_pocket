@@ -17,12 +17,32 @@ user which version to use.
 
 | Option | Verdict |
 | --- | --- |
-| Follow stable: rebuild and release when Flutter stable changes | Cheapest. Most users are on the latest stable. Not automated yet. |
+| Follow stable: rebuild and release when Flutter stable changes | Cheapest. Most users are on the latest stable. Automated 2026-12-09, below. |
 | `pocket` sets up the matching SDK (`fvm install`, `fvm use`) | Cheap, no phone change. Not built. |
 | Accept any patch of the same minor (3.47.x) | Unverified. Only with a test matrix proving kernels cross patches. |
 | Several engines in one app (Play Feature Delivery) | Dropped as too risky, below. |
 | Each release's APKs on GitHub Releases | Built 2026-11-22, below. |
 | Download a matching engine at run time | Not allowed: Play forbids apps downloading native code outside Play. |
+
+## Following stable
+
+Automated 2026-12-09. Each day `flutter_update.yml` compares Flutter stable
+with the Flutter of the last release (its `app-<version>` tag says which).
+When stable is newer it opens a pull request, labelled `flutter-update`,
+that:
+
+- bumps the version: a new Flutter minor bumps RR Pocket's minor, a patch
+  its patch, and the build number goes up by one;
+- puts the new version in the Play release notes;
+- says whether `tool/check.sh` and an APK build pass on the new Flutter,
+  and is a draft when they don't.
+
+Merging it is the go-ahead to release: `release_on_merge.yml` starts the
+Play deploy for production, which tags the release and puts its APKs on
+GitHub Releases. Closing it skips that version. A newer Flutter's pull
+request closes the older one. A pull request the workflow opens doesn't
+start `check.yml` (GitHub's rule for its own token), so the checks run in
+the workflow instead; commits you push to the branch do start it.
 
 ## Several engines with Play Feature Delivery
 

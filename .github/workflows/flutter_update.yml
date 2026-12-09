@@ -1,0 +1,183 @@
+# Checks each day whether Flutter stable has moved past the Flutter of the
+# last Play release (its app-<version> tag says which), and if so opens a pull
+# request that bumps RR Pocket's version and release notes, with the result
+# of tool/check.sh and an APK build on the new Flutter. Merging it is the
+# go-ahead to release: release_on_merge.yml starts the Play deploy.
+#
+# Needs "Allow GitHub Actions to create and approve pull requests" on in the
+# repo's Actions settings.
+
+name: Flutter Update
+
+on:
+  schedule:
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: flutter-update
+
+jobs:
+  update:
+    name: Bump to the latest Flutter stable
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compare Flutter stable with the last release
+        id: versions
+        run: |
+          latest="$(curl -fsSL https://storage.googleapis.com/flutter_infra_release/releases/releases_linux.json \
+            | python3 -I -c 'import json, sys; d = json.load(sys.stdin); h = d["current_release"]["stable"]; print(next(r["version"] for r in d["releases"] if r["hash"] == h))')"
+          released="$(git tag -l 'app-*' --sort=-v:refname --format='%(contents:subject)' | head -1 | sed -n 's/.*Flutter \([0-9.]*\)$/\1/p')"
+          echo "Flutter stable: $latest; last release: ${released:-unknown}"
+          if [ -z "$released" ]; then
+            echo "::error::No app-* tag names the Flutter of the last release."
+            exit 1
+          fi
+          branch="auto/flutter-$latest"
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+          echo "released=$released" >> "$GITHUB_OUTPUT"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+          # A pull request for this version, open, merged or closed, means
+          # it was already handled: merged and releasing, or turned down.
+          if [ "$latest" = "$released" ] || [ -n "$(gh pr list --head "$branch" --state all --json number -q '.[].number')" ]; then
+            echo "update=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "update=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Java 17
+        if: steps.versions.outputs.update == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'gradle'
+
+      - name: Set up Flutter
+        if: steps.versions.outputs.update == 'true'
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          flutter-version: ${{ steps.versions.outputs.latest }}
+          cache: true
+          cache-key: 'flutter-:os:-:channel:-:version:-:arch:'
+
+      # permission_handler_android 14 compiles against SDK 37.
+      - name: Install Android SDK Platform 37
+        if: steps.versions.outputs.update == 'true'
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-37.0" > /dev/null
+
+      # A new Flutter minor bumps RR Pocket's minor (3.50 gave 1.1.0); a patch
+      # bumps its patch. The build number always goes up by one.
+      - name: Bump the version and release notes
+        if: steps.versions.outputs.update == 'true'
+        id: bump
+        env:
+          LATEST: ${{ steps.versions.outputs.latest }}
+          RELEASED: ${{ steps.versions.outputs.released }}
+        run: |
+          version="$(python3 -I - <<'EOF'
+          import os, re
+          path = 'app/pubspec.yaml'
+          text = open(path).read()
+          major, minor, patch, build = map(int, re.search(r'^version: (\d+)\.(\d+)\.(\d+)\+(\d+)$', text, re.M).groups())
+          same_minor = os.environ['LATEST'].split('.')[:2] == os.environ['RELEASED'].split('.')[:2]
+          minor, patch = (minor, patch + 1) if same_minor else (minor + 1, 0)
+          version = f'{major}.{minor}.{patch}'
+          open(path, 'w').write(re.sub(r'^version: .*$', f'version: {version}+{build + 1}', text, count=1, flags=re.M))
+          print(version)
+          EOF
+          )"
+          # The last release's notes, with the new Flutter in place of the old.
+          notes=distribution/whatsnew/whatsnew-en-US
+          sed -i "s/${RELEASED//./\\.}/$LATEST/g" "$notes"
+          echo "notes_updated=$(grep -q "$LATEST" "$notes" && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Run the checks
+        if: steps.versions.outputs.update == 'true'
+        id: check
+        run: |
+          chmod +x tool/*.sh
+          set +e
+          tool/check.sh > "$RUNNER_TEMP/check.log" 2>&1
+          check=$?
+          [ "$check" = 0 ] && tool/build_apk.sh arm64 >> "$RUNNER_TEMP/check.log" 2>&1
+          result=$?
+          tail -40 "$RUNNER_TEMP/check.log"
+          echo "ok=$([ "$check" = 0 ] && [ "$result" = 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - name: Open the pull request
+        if: steps.versions.outputs.update == 'true'
+        env:
+          LATEST: ${{ steps.versions.outputs.latest }}
+          RELEASED: ${{ steps.versions.outputs.released }}
+          BRANCH: ${{ steps.versions.outputs.branch }}
+          VERSION: ${{ steps.bump.outputs.version }}
+          OK: ${{ steps.check.outputs.ok }}
+          NOTES_UPDATED: ${{ steps.bump.outputs.notes_updated }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch -c "$BRANCH"
+          # pub get on the new SDK moves the packages Flutter pins.
+          git add app/pubspec.yaml app/pubspec.lock distribution/whatsnew/whatsnew-en-US
+          git commit -q -m "chore: rr pocket $VERSION runs flutter $LATEST"
+          git push -q origin "$BRANCH"
+
+          gh label create flutter-update --color 02569B \
+            --description 'Bumps RR Pocket to a new Flutter; merging releases it' 2>/dev/null || true
+
+          {
+            echo "Flutter stable is now **$LATEST**; the last Play release runs $RELEASED."
+            echo
+            echo "This bumps RR Pocket to **$VERSION** and updates the Play release notes."
+            echo
+            if [ "$NOTES_UPDATED" != true ]; then
+              echo "⚠️ The release notes didn't name Flutter $RELEASED, so they don't name $LATEST yet. Edit \`distribution/whatsnew/whatsnew-en-US\` on this branch."
+              echo
+            fi
+            if [ "$OK" = true ]; then
+              echo "✅ \`tool/check.sh\` passes and \`tool/build_apk.sh\` builds on Flutter $LATEST."
+            else
+              echo "❌ The checks or the APK build fail on Flutter $LATEST. Fix them on this branch before merging."
+            fi
+            echo
+            echo "**Merging releases it:** Play production, the \`app-$VERSION\` tag and the APKs on GitHub Releases (\`release_on_merge.yml\`). Close it to skip this version."
+            echo
+            echo "Not run on a phone or the emulator."
+            echo
+            echo '<details><summary>End of the check log</summary>'
+            echo
+            echo '```'
+            tail -40 "$RUNNER_TEMP/check.log"
+            echo '```'
+            echo '</details>'
+          } > "$RUNNER_TEMP/body.md"
+
+          draft=()
+          [ "$OK" = true ] || draft=(--draft)
+          gh pr create --base main --head "$BRANCH" "${draft[@]}" \
+            --label flutter-update \
+            --title "chore: rr pocket $VERSION runs flutter $LATEST" \
+            --body-file "$RUNNER_TEMP/body.md"
+
+          # An older Flutter's pull request is superseded by this one.
+          for number in $(gh pr list --label flutter-update --state open --json number,headRefName \
+              -q ".[] | select(.headRefName != \"$BRANCH\") | .number"); do
+            gh pr close "$number" --delete-branch --comment "Superseded by the pull request for Flutter $LATEST."
+          done

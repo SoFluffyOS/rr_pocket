@@ -1,0 +1,30 @@
+# Merging a Flutter update pull request (flutter_update.yml) is the go-ahead
+# to release: this starts deploy_google_play.yml on main for Play production,
+# which also tags the release and puts its APKs on GitHub Releases.
+
+name: Release on Merge
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+
+permissions:
+  actions: write
+
+jobs:
+  deploy:
+    name: Start the Play release
+    if: >-
+      github.event.pull_request.merged &&
+      contains(github.event.pull_request.labels.*.name, 'flutter-update') &&
+      startsWith(github.event.pull_request.head.ref, 'auto/flutter-')
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      # The GitHub token may start a workflow_dispatch run, unlike other events.
+      - run: |
+          gh workflow run deploy_google_play.yml --repo "$GITHUB_REPOSITORY" --ref main \
+            -f track=production -f status=completed
+          echo "Started the Play release of ${{ github.event.pull_request.head.ref }}."
